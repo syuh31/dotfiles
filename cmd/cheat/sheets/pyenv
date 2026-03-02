@@ -1,0 +1,6 @@
+pyenv install 3.11.14
+pyenv uninstall 3.11.9
+インストール可能なバージョンの確認
+pyenv install --list
+ホストで利用可能なバージョンの確認
+pyenv versions

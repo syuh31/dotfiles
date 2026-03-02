@@ -1,0 +1,3 @@
+
+uv init
+uv init --python 3.11.14
