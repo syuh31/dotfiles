@@ -1,0 +1,3 @@
+# youtube の音楽をダウンロード
+
+yt-dlp -x --audio-format mp3 --embed-thumbnail --add-metadata "https://www.youtube.com/watch?v=jaFE9YH3Zmk"
