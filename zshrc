@@ -40,3 +40,5 @@ _tab_title_for_cmd() {
 add-zsh-hook chpwd   _tab_title_set
 add-zsh-hook precmd  _tab_title_set
 add-zsh-hook preexec _tab_title_for_cmd
+
+eval "$(zoxide init zsh)"
