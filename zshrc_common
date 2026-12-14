@@ -1,6 +1,0 @@
-export PYENV_ROOT="$HOME/.pyenv"
-export PATH="$PYENV_ROOT/bin:$PATH"
-# システムの検索パス（PATH）の先頭に一時的に追加
-eval "$(pyenv init --path)"
-# ディレクトリを移動するたびに、.python-version を読み込む
-eval "$(pyenv init -)"

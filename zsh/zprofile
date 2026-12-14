@@ -1,0 +1,2 @@
+# ~/.zprofile -> dotfiles/zsh/zprofile (setup.sh で symlink)
+eval "$(/opt/homebrew/bin/brew shellenv)"

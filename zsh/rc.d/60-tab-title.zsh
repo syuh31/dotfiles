@@ -1,12 +1,3 @@
-export NPM_CONFIG_PREFIX="$HOME/.npm-global"
-export PATH="$HOME/.npm-global/bin:$PATH"
-
-export PNPM_HOME="/Users/s_yamamoto-le-techs/Library/pnpm"
-case ":$PATH:" in
-  *":$PNPM_HOME:"*) ;;
-  *) export PATH="$PNPM_HOME:$PATH" ;;
-esac
-
 # === ターミナルのタブタイトル ===
 # 手動設定 (引数なしでカレントディレクトリ名)
 tt() {
@@ -40,5 +31,3 @@ _tab_title_for_cmd() {
 add-zsh-hook chpwd   _tab_title_set
 add-zsh-hook precmd  _tab_title_set
 add-zsh-hook preexec _tab_title_for_cmd
-
-eval "$(zoxide init zsh)"

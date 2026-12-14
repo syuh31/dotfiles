@@ -1,6 +1,6 @@
 background-opacity = 0.80
 clipboard-trim-trailing-spaces = true
 
-# タブタイトルを zsh フック側 (dotfiles/zshrc) で制御するため、
+# タブタイトルを zsh フック側 (dotfiles/zsh/rc.d/60-tab-title.zsh) で制御するため、
 # Ghostty の自動タイトル設定だけを無効化する (他の shell-integration 機能は維持)。
 shell-integration-features = no-title

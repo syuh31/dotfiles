@@ -1,0 +1,17 @@
+# ~/.zshrc -> dotfiles/zsh/zshrc (setup.sh で symlink)
+# 中身は rc.d/*.zsh に用途別に分けてあり、ファイル名の番号順に読み込む。
+
+# symlink を解決した実体のディレクトリ (= dotfiles/zsh)
+ZSH_DIR="${${(%):-%N}:A:h}"
+
+# 自作関数は functions/ に 1 関数 1 ファイルで置き、autoload する
+fpath=("$ZSH_DIR/functions" $fpath)
+autoload -Uz $ZSH_DIR/functions/*(N:t)
+
+for _rc in "$ZSH_DIR"/rc.d/*.zsh(N); do
+  source "$_rc"
+done
+unset _rc
+
+# マシン固有の設定・秘密情報は管理外の ~/.zshrc.local に書く
+[[ -f ~/.zshrc.local ]] && source ~/.zshrc.local

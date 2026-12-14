@@ -1,0 +1,126 @@
+# fzf + jq で対話的に JSON を絞り込む。使い方: ijq [file] [filter] / cmd | ijq [filter]
+  emulate -L zsh
+
+  local tmpfile prev togg mode struct spane initq
+  tmpfile=$(mktemp) || return 1
+  prev=$(mktemp)    || return 1
+  togg=$(mktemp)    || return 1
+  mode=$(mktemp)    || return 1
+  struct=$(mktemp)  || return 1
+  spane=$(mktemp)   || return 1
+
+  {
+    if [[ -n "$1" && -f "$1" ]]; then
+      cat -- "$1" > "$tmpfile"; initq="${2:-.}"
+    else
+      cat > "$tmpfile";         initq="${1:-.}"
+    fi
+    print short > "$mode"
+    print on    > "$spane"
+
+    # ── 構造ペイン：起動時に一度だけ生成（固定）
+    jq -r --argjson d 6 '
+      def typ: if type=="object" then "{}"
+               elif type=="array" then "[]"
+               else type end;
+      . as $doc
+      | [ limit(4000; paths)
+          | select((length) <= $d) as $p
+          | { k: ($p | map(if type=="number" then "[]" else "."+. end) | join("")),
+              t: ($doc | getpath($p) | typ) } ]
+      | reduce .[] as $x ({seen:{}, out:[]};
+            ($x.k + "\u0000" + $x.t) as $key
+            | if .seen[$key] then . else .seen[$key]=true | .out += [$x] end)
+      | .out
+      | (if length > 400 then .[0:400] + [{k:"...", t:"truncated"}] else . end)
+      | ["(root): " + ($doc|typ)] + map("\(.k): \(.t)")
+      | .[]
+    ' "$tmpfile" > "$struct" 2>/dev/null || print '(structure unavailable)' > "$struct"
+
+    cat > "$prev" <<'EOS'
+#!/bin/sh
+q="$1"; file="$2"; modefile="$3"; structfile="$4"; spanefile="$5"
+[ -z "$q" ] && q="."
+rp="$file.right"
+
+cols=${FZF_PREVIEW_COLUMNS:-80}
+if [ "$(cat "$spanefile" 2>/dev/null)" = on ] && [ "$cols" -ge 70 ]; then
+  sw=$(( cols * 2 / 5 ))
+  [ "$sw" -gt 48 ] && sw=48
+  [ "$sw" -lt 24 ] && sw=24
+  rw=$(( cols - sw - 3 ))
+  split=1
+else
+  rw=$cols
+  split=0
+fi
+
+out=$(jq "$q" "$file" 2>&1)
+if [ $? -ne 0 ]; then
+  printf '%s\n' "$out" > "$rp"
+elif [ "$(cat "$modefile" 2>/dev/null)" = full ]; then
+  { printf '%s\n' "$out" | jq -C . 2>/dev/null || printf '%s\n' "$out"; } > "$rp"
+else
+  printf '%s\n' "$out" | jq -C --argjson cols "$rw" '
+    def clip:
+      ([($cols - 22), 40] | max) as $max
+      | if length > $max then
+          12 as $t
+          | ($max - $t - 10) as $h
+          | .[0:$h] + "…(+\(length - $h - $t) chars)…" + .[-$t:]
+        else . end;
+    walk(
+      if   type == "string" then clip
+      elif type == "array" and length > 5 then
+        .[0:3] + ["... \(length - 3) more items ..."]
+      else .
+      end
+    )
+  ' > "$rp" 2>/dev/null || printf '%s\n' "$out" > "$rp"
+fi
+
+if [ "$split" = 1 ]; then
+  awk -v w="$sw" '
+    FNR==NR { L[FNR]=$0; nl=FNR; next }
+            { R[FNR]=$0; nr=FNR }
+    END {
+      n = (nl>nr ? nl : nr)
+      for (i=1; i<=n; i++) {
+        l = L[i]
+        if (length(l) > w) l = substr(l, 1, w-1) ">"
+        printf "%-*s | %s\n", w, l, R[i]
+      }
+    }
+  ' "$structfile" "$rp"
+else
+  cat "$rp"
+fi
+EOS
+
+    cat > "$togg" <<'EOS'
+#!/bin/sh
+case "$(cat "$1" 2>/dev/null)" in
+  "$2") echo "$3" > "$1" ;;
+  *)    echo "$2" > "$1" ;;
+esac
+EOS
+    chmod +x "$prev" "$togg"
+
+    local out st
+    out=$(printf '\n' | fzf --disabled --print-query --query "$initq" \
+        --preview "$prev {q} ${(q)tmpfile} ${(q)mode} ${(q)struct} ${(q)spane}" \
+        --preview-window='up,85%,wrap' \
+        --info=hidden \
+        --header='ctrl-t: 省略/全文  ctrl-g: 構造ペイン  ctrl-d,ctrl-u: スクロール  Enter: 確定' \
+        --bind "ctrl-t:execute-silent(${(q)togg} ${(q)mode} full short)+refresh-preview" \
+        --bind "ctrl-g:execute-silent(${(q)togg} ${(q)spane} off on)+refresh-preview" \
+        --bind 'ctrl-d:preview-page-down,ctrl-u:preview-page-up')
+    st=$?
+
+    if (( st == 0 )); then
+      local q="${out%%$'\n'*}"
+      jq "${q:-.}" "$tmpfile"
+    fi
+  } always {
+    rm -f "$tmpfile" "$tmpfile.right" "$prev" "$togg" "$mode" "$struct" "$spane"
+  }
