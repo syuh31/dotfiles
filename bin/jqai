@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# jqai — 自然言語から jq フィルタを生成し、実データで検証してから実行する
+#
+#   jqai "status が error のものだけ id と message を出す" log.json
+#   cat log.json | jqai -p "ユーザーごとの件数を降順で"      # フィルタだけ表示
+#
+# 環境変数:
+#   JQAI_MODEL     使うモデル (既定: qwen2.5-coder:14b)
+#   JQAI_NO_SAMPLE 1 にすると実データのサンプルを送らない（パス一覧のみ）
+#   OLLAMA_HOST    既定 http://localhost:11434
+
+set -uo pipefail
+
+MODEL="${JQAI_MODEL:-qwen2.5-coder:14b}"
+HOST="${OLLAMA_HOST:-http://localhost:11434}"
+RETRIES=3
+PRINT_ONLY=0
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/jqai"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: jqai [-m MODEL] [-r RETRIES] [-p] "やりたいこと" [file.json]
+
+  -m MODEL    使用するモデル (既定: $JQAI_MODEL または qwen2.5-coder:14b)
+  -r RETRIES  検証失敗時の再生成回数 (既定: 3)
+  -p          フィルタだけ表示して実行しない
+EOF
+}
+
+while getopts "m:r:ph" opt; do
+  case "$opt" in
+    m) MODEL="$OPTARG" ;;
+    r) RETRIES="$OPTARG" ;;
+    p) PRINT_ONLY=1 ;;
+    h) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+[ "$#" -ge 1 ] || { usage; exit 2; }
+QUERY="$1"; shift
+
+command -v jq   >/dev/null || { echo "jqai: jq が見つかりません" >&2; exit 1; }
+command -v curl >/dev/null || { echo "jqai: curl が見つかりません" >&2; exit 1; }
+
+# 入力は何度も読み直すので一旦バッファする
+TMP="$(mktemp)"; trap 'rm -f "$TMP"' EXIT
+if [ "$#" -ge 1 ]; then cat -- "$1" > "$TMP"; else cat > "$TMP"; fi
+
+# jq -e . "$TMP" >/dev/null 2>&1 || { echo "jqai: 入力が正しい JSON ではありません" >&2; exit 1; }
+jq . "$TMP" >/dev/null 2>&1 || { echo "jqai: 入力が正しい JSON ではありません" >&2; exit 1; }
+
+# ---------------------------------------------------------------- スキーマ抽出
+# 全リーフのパスを "items[].user.name<TAB>string" 形式で列挙し、重複を畳む。
+# 配列添字は [] に正規化されるので 10 万要素でも数十行に収まる。
+SCHEMA="$(
+  jq -r '
+    [ paths(type | . != "object" and . != "array") as $p
+      | ( [ $p[] | if type == "number" then "[]" else tostring end ] | join(".") )
+        + "\t" + (getpath($p) | type)
+    ]
+    | unique | .[] | gsub("\\.\\[\\]"; "[]")
+  ' "$TMP" 2>/dev/null | head -100
+)"
+
+TOPTYPE="$(jq -r 'type' "$TMP")"
+
+SAMPLE=""
+if [ "${JQAI_NO_SAMPLE:-0}" != "1" ]; then
+  SAMPLE="$(jq -c 'if type == "array" then .[0:1] else . end' "$TMP" 2>/dev/null | head -c 700)"
+fi
+
+SYSTEM='You translate a natural-language request into a jq filter.
+
+Rules:
+- Output ONLY the jq filter expression. No prose, no explanation, no markdown fences.
+- Use only keys that appear in the given schema. Never invent a key.
+- The filter will be run exactly as: jq '"'"'YOUR_FILTER'"'"' input.json
+- Prefer plain, idiomatic jq. Keep it on one line when reasonable.
+- If a previous attempt and its error are shown, fix that specific error.
+- A `|` rebinds `.` to the piped value, so paths after a pipe are relative to it, not to the original input.
+- To read two or more independent top-level paths in one filter, build an object:
+  {a: [.x[] | {k1, k2}], b: [.y[] | {k3}]}
+  Never join independent paths with `+` or chain them with `|` — that produces a cross product or a null.'
+
+# --------------------------------------------------------------- キャッシュ確認
+mkdir -p "$CACHE_DIR"
+if command -v sha1sum >/dev/null; then HASHER=sha1sum; else HASHER="shasum -a 1"; fi
+KEY="$(printf '%s\0%s\0%s' "$MODEL" "$QUERY" "$SCHEMA" | $HASHER | cut -d' ' -f1)"
+CACHE_FILE="$CACHE_DIR/$KEY"
+
+emit() {  # $1 = filter
+  if [ "$PRINT_ONLY" -eq 1 ]; then
+    printf '%s\n' "$1"
+  else
+    printf '\033[2m%s\033[0m\n' "jq '$1'" >&2
+    jq "$1" "$TMP"
+  fi
+}
+
+if [ -s "$CACHE_FILE" ]; then
+  cached="$(cat "$CACHE_FILE")"
+  if jq "$cached" "$TMP" >/dev/null 2>&1; then
+    emit "$cached"; exit $?
+  fi
+fi
+
+# ------------------------------------------------------------------ 生成ループ
+strip_noise() {
+  sed -e 's|<think>.*</think>||g' \
+      -e '/<think>/,/<\/think>/d' \
+      -e '/^[[:space:]]*```/d' \
+      -e '/^[[:space:]]*$/d' \
+      -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+LAST_FILTER=""; LAST_ERROR=""
+
+for attempt in $(seq 1 "$RETRIES"); do
+  user="$(
+    jq -rn \
+      --arg q "$QUERY" --arg s "$SCHEMA" --arg t "$TOPTYPE" \
+      --arg sample "$SAMPLE" --arg lf "$LAST_FILTER" --arg le "$LAST_ERROR" '
+      [ "Request: " + $q,
+        "",
+        "Top-level type of the input: " + $t,
+        "Schema (path<TAB>type):",
+        $s
+      ]
+      + (if $sample == "" then [] else ["", "Sample of the input:", $sample] end)
+      + (if $le == "" then [] else
+          ["", "Your previous attempt failed.",
+           "Previous filter: " + $lf,
+           "jq error: " + $le,
+           "Return a corrected filter."] end)
+      | join("\n")'
+  )"
+
+  if [ "$attempt" -eq 1 ]; then temp=0; else temp=0.4; fi
+  body="$(jq -n --arg m "$MODEL" --arg s "$SYSTEM" --arg p "$user" --argjson t "$temp" '
+    { model: $m, system: $s, prompt: $p,
+      stream: false, think: false, keep_alive: "30m",
+      options: { temperature: $t, num_predict: 300 } }')"
+
+  resp="$(curl -sS --max-time 180 "$HOST/api/generate" -d "$body")" || {
+    echo "jqai: Ollama に接続できません ($HOST)" >&2; exit 1; }
+
+  filter="$(printf '%s' "$resp" | jq -r '.response // empty' | strip_noise)"
+
+  if [ -z "$filter" ]; then
+    api_err="$(printf '%s' "$resp" | jq -r '.error // empty' 2>/dev/null)"
+    [ -z "$api_err" ] && api_err="raw: $(printf '%s' "$resp" | head -c 200)"
+    printf '\033[2m%s\033[0m\n' "jqai: 試行 $attempt 失敗 — $api_err" >&2
+    LAST_ERROR=""   # API エラーはモデルに食わせない
+    continue
+  fi
+
+  if err="$(jq "$filter" "$TMP" 2>&1 >/dev/null)"; then
+    printf '%s' "$filter" > "$CACHE_FILE"
+    emit "$filter"; exit $?
+  fi
+
+  LAST_FILTER="$filter"
+  LAST_ERROR="$(printf '%s' "$err" | head -3 | tr '\n' ' ')"
+
+  case "$err" in
+    *"iterate over null"*|*"Cannot index"*)
+      LAST_ERROR="$LAST_ERROR (hint: after a '|', '.' is the piped value, not the input root. Use {a: [...], b: [...]} for independent paths.)" ;;
+  esac
+
+  printf '\033[2m%s\033[0m\n' "jqai: 試行 $attempt 失敗 — 再生成中 ($LAST_ERROR)" >&2
+  [ "${JQAI_DEBUG:-0}" = "1" ] && { printf '--- jq stderr ---\n%s\n' "$err" >&2; }
+done
+
+echo "jqai: $RETRIES 回試しましたが動くフィルタを得られませんでした" >&2
+[ -n "$LAST_FILTER" ] && printf '最後の候補: %s\n' "$LAST_FILTER" >&2
+exit 1
