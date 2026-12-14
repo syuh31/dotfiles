@@ -55,3 +55,10 @@ link claude/commands              "$HOME/.claude/commands"
 link claude/hooks                 "$HOME/.claude/hooks"
 
 echo "done."
+
+# 自動化していない手作業を思い出せるよう、MANUAL.md の見出しを一覧表示する
+if [ -f "$DOTFILES_DIR/MANUAL.md" ]; then
+  echo
+  echo "手作業の項目があります (詳細: $DOTFILES_DIR/MANUAL.md):"
+  sed -n 's/^## /  - /p' "$DOTFILES_DIR/MANUAL.md"
+fi
