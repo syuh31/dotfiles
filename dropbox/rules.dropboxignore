@@ -1,0 +1,16 @@
+# Dropbox の同期から外すファイル・フォルダ。
+# Dropbox ルートに置いたこのファイルだけが読まれる (サブフォルダの ignore ファイルは無視される)。
+# ルールファイル自体は端末間で同期されないので、各 Mac で setup.sh を流してコピーする。
+# 書き方: https://help.dropbox.com/sync/how-to-prevent-files-from-syncing
+
+# 端末ごとに持つもの
+**/.git/
+**/node_modules/
+**/.venv/
+**/__pycache__/
+
+# キャッシュ・ビルド成果物
+**/.next/
+**/.cache/
+**/dist/
+**/build/
